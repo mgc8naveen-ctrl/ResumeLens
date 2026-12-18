@@ -61,11 +61,21 @@ export const FeedbackRewriteView: React.FC<FeedbackRewriteViewProps> = ({ analys
           section: customSection,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Could not rewrite bullet.');
+      const rawText = await res.text();
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+      } catch {
+        data = null;
       }
-      setRefineResult(data as BulletRefineResponse);
+      if (!data) {
+        throw new Error('The rewrite service returned an unexpected response. Please try again.');
+      }
+      if (!res.ok) {
+        const errText = typeof data.error === 'string' ? data.error : 'Could not rewrite bullet.';
+        throw new Error(errText);
+      }
+      setRefineResult(data as unknown as BulletRefineResponse);
     } catch (err: unknown) {
       setRefineError(err instanceof Error ? err.message : 'Unable to generate rewrites.');
     } finally {

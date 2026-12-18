@@ -358,6 +358,15 @@ function clampScore(value: unknown): number {
   return Math.max(0, Math.min(100, Math.round(num)));
 }
 
+function extractJsonObject(raw: string): Record<string, unknown> {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(cleaned) as Record<string, unknown>;
+}
+
 async function runResumeInteraction(
   systemInstruction: string,
   inputContent: string | Array<{ type: 'document'; mime_type: string; data: string } | { type: 'text'; text: string }>,
@@ -378,7 +387,7 @@ async function runResumeInteraction(
             schema,
           },
         },
-        { maxRetries: 0, timeout: 45000 }
+        { maxRetries: 0, timeout: 28000 }
       )
     );
   } catch (err: unknown) {
@@ -398,7 +407,7 @@ async function runResumeInteraction(
             schema,
           },
         },
-        { maxRetries: 0, timeout: 45000 }
+        { maxRetries: 0, timeout: 28000 }
       )
     );
   }
@@ -529,7 +538,7 @@ ${pdfBase64 ? 'Analyze the attached PDF resume thoroughly and return the structu
         return;
       }
 
-      const parsed = JSON.parse(rawJson);
+      const parsed = extractJsonObject(rawJson) as Record<string, any>;
 
       if (parsed?.evaluation) {
         parsed.evaluation.overallMatchScore = clampScore(parsed.evaluation.overallMatchScore);
@@ -593,7 +602,7 @@ ${pdfBase64 ? 'Analyze the attached PDF resume thoroughly and return the structu
         return;
       }
 
-      res.json(JSON.parse(rawJson));
+      res.json(extractJsonObject(rawJson));
     } catch (error: unknown) {
       console.error('Bullet refine error:', error);
       const mapped = mapGeminiError(error);
@@ -601,14 +610,23 @@ ${pdfBase64 ? 'Analyze the attached PDF resume thoroughly and return the structu
     }
   });
 
-  // Multer file-size error handler
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Global API & upload error handler (always JSON for /api/*)
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         res.status(400).json({ error: 'File exceeds the 10 MB upload limit.' });
         return;
       }
       res.status(400).json({ error: err.message });
+      return;
+    }
+    if (req.path.startsWith('/api/')) {
+      const msg = err instanceof Error ? err.message : 'Unexpected server error.';
+      res.status(500).json({ error: msg });
       return;
     }
     next(err);
