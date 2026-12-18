@@ -367,6 +367,19 @@ function extractJsonObject(raw: string): Record<string, unknown> {
   return JSON.parse(cleaned) as Record<string, unknown>;
 }
 
+function isFallbackEligibleError(error: unknown): boolean {
+  const err = error as { status?: number; name?: string; message?: string };
+  const msg = (err?.message || '').toLowerCase();
+  return (
+    err?.status === 429 ||
+    err?.name === 'AbortError' ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('too_many_requests') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out')
+  );
+}
+
 async function runResumeInteraction(
   systemInstruction: string,
   inputContent: string | Array<{ type: 'document'; mime_type: string; data: string } | { type: 'text'; text: string }>,
@@ -387,11 +400,11 @@ async function runResumeInteraction(
             schema,
           },
         },
-        { maxRetries: 0, timeout: 28000 }
+        { maxRetries: 0, timeout: 22000 }
       )
     );
   } catch (err: unknown) {
-    if (!isRateLimitError(err)) {
+    if (!isFallbackEligibleError(err)) {
       throw err;
     }
     return await withRetry(() =>
@@ -407,21 +420,30 @@ async function runResumeInteraction(
             schema,
           },
         },
-        { maxRetries: 0, timeout: 28000 }
+        { maxRetries: 0, timeout: 25000 }
       )
     );
   }
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection in server:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception in server:', err);
+});
+
 async function createApp() {
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, hasApiKey: Boolean(process.env.GEMINI_API_KEY) });
   });
 
   app.post('/api/analyze', upload.single('resume'), async (req: Request, res: Response) => {
+    const startedAt = Date.now();
     try {
       if (!process.env.GEMINI_API_KEY) {
         res.status(500).json({
@@ -488,6 +510,8 @@ async function createApp() {
         });
         return;
       }
+
+      console.log(`[analyze] start fileType=${fileType} size=${fileSizeBytes} role="${targetRole}"`);
 
       const systemInstruction = `You are an expert technical recruiter, ATS evaluation specialist, and university career advisor.
 Your job is to extract structured information from the provided resume and perform an honest, constructive, evidence-based evaluation against the candidate's target job role and experience stage.
@@ -564,9 +588,10 @@ ${pdfBase64 ? 'Analyze the attached PDF resume thoroughly and return the structu
         ...parsed,
       };
 
+      console.log(`[analyze] done in ${Date.now() - startedAt}ms`);
       res.json(responsePayload);
     } catch (error: unknown) {
-      console.error('Resume analysis error:', error);
+      console.error(`[analyze] error after ${Date.now() - startedAt}ms:`, error);
       const mapped = mapGeminiError(error);
       res.status(mapped.status).json({ error: mapped.message });
     }
@@ -633,12 +658,20 @@ ${pdfBase64 ? 'Analyze the attached PDF resume thoroughly and return the structu
   });
 
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      })
+    );
+    app.use(async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
     });
-    app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {

@@ -111,6 +111,9 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
     }, 3200);
 
     try {
+      // Warm/verify backend readiness before sending file payload
+      await fetch('/api/health', { cache: 'no-store' }).catch(() => null);
+
       const executeAnalyzeRequest = async () => {
         if (inputMode === 'file' && selectedFile) {
           const formData = new FormData();
@@ -121,11 +124,13 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
           return fetch('/api/analyze', {
             method: 'POST',
             body: formData,
+            credentials: 'same-origin',
           });
         }
         return fetch('/api/analyze', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
           body: JSON.stringify({
             targetRole: targetRole.trim(),
             candidateStage,
@@ -135,33 +140,36 @@ export const UploadWorkspace: React.FC<UploadWorkspaceProps> = ({ onAnalysisComp
         });
       };
 
-      let response = await executeAnalyzeRequest();
-      let rawText = await response.text();
-      let data: Record<string, unknown> | null = null;
-
-      try {
-        data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
-      } catch {
-        data = null;
-      }
-
-      // If proxy returned a non-JSON cold-start / transient gateway page, retry once briefly
-      if (!data && (response.status >= 502 || response.status === 404 || rawText.startsWith('The page'))) {
-        await new Promise((resolve) => window.setTimeout(resolve, 1500));
-        response = await executeAnalyzeRequest();
-        rawText = await response.text();
+      const parseResponse = async (res: Response) => {
+        const rawText = await res.text();
+        let data: Record<string, unknown> | null = null;
         try {
           data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
         } catch {
           data = null;
         }
+        return { rawText, data };
+      };
+
+      let response = await executeAnalyzeRequest();
+      let { rawText, data } = await parseResponse(response);
+
+      // Retry up to 2 times if a proxy/cold-start page or 502/503/504 was returned
+      for (let retry = 0; retry < 2 && !data && (response.status >= 500 || response.status === 404 || response.status === 200); retry++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1800));
+        response = await executeAnalyzeRequest();
+        const nextParsed = await parseResponse(response);
+        rawText = nextParsed.rawText;
+        data = nextParsed.data;
       }
 
       if (!data) {
+        if (response.status === 413) {
+          throw new Error('The uploaded resume file is too large for the request proxy. Please upload a PDF or DOCX under 4 MB.');
+        }
+        const preview = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
         throw new Error(
-          response.status === 413
-            ? 'The uploaded resume file is too large for the request proxy. Please upload a PDF or DOCX under 4 MB.'
-            : 'The analysis server was temporarily unavailable or timed out. Please try again in a few seconds.'
+          `Analysis request received a non-JSON response (HTTP ${response.status}${preview ? `: "${preview}"` : ''}). Please retry in a few seconds.`
         );
       }
 
