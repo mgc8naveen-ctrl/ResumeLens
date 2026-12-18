@@ -1,0 +1,6 @@
+{
+  "name": "ResumeLens — AI Resume Analyzer",
+  "description": "Intelligent resume analysis and role-matching workspace for students, freshers, and job seekers. Upload PDF or DOCX resumes to extract structured qualifications and receive actionable career feedback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
